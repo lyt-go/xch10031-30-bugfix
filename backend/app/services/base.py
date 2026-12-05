@@ -64,14 +64,22 @@ class BaseModuleService:
         rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def run_action(
+        self, entry_id: int, action: str, remark: str | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
         with store.edit(self.MODULE):
-            return self._run_action(entry_id, action)
+            return self._run_action(entry_id, action, remark)
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def _run_action(
+        self, entry_id: int, action: str, remark: str | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+        # 模块可以按业务对象改写回执；未改写时沿用通用状态流转。
+        override = self.action_receipt(entry, action, remark)
+        if override is not None:
+            return override
         target = self.ACTION_RULES.get(action)
         if target is None:
             return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
@@ -87,6 +95,12 @@ class BaseModuleService:
         entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
         return entry, f"{self.ENTITY}已{action}"
+
+    def action_receipt(
+        self, entry: dict[str, Any], action: str, remark: str | None = None
+    ) -> tuple[dict[str, Any] | None, str] | None:
+        """业务对象可覆盖动作回执；返回 None 表示使用通用流转。"""
+        return None
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""

@@ -38,11 +38,17 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  remark?: string,
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, remark }),
   })
+  if (!response.ok) {
+    // 业务拒绝（409）带回具体原因，直接展示给经办人。
+    const detail = await response.json().catch(() => null)
+    return { ok: false, message: detail?.detail ?? `操作未获准（${response.status}）` }
+  }
   return await response.json()
 }
 

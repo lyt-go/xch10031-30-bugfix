@@ -9,12 +9,16 @@ import sqlite3
 
 from app.seed import SEED_ROWS
 
+# 附属业务表：不在列表模块里展示，但需要与禁火令/宣传行动共用同一份结果。
+AUXILIARY_MODULES = ("fireban_receipt", "fireban_delivery")
+
 
 class Store:
     def __init__(self):
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.active = ContextVar("workbench_transaction", default=None)
+        self.multi = ContextVar("workbench_multi_transaction", default=None)
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
@@ -26,6 +30,9 @@ class Store:
                     for name, rows in SEED_ROWS.items()
                 ],
             )
+            # 发布回执、送达回执等附属业务表也按模块存放，首次启动建空表。
+            for name in AUXILIARY_MODULES:
+                db.execute("INSERT OR IGNORE INTO modules VALUES (?,?)", (name, "[]"))
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
@@ -45,6 +52,26 @@ class Store:
             finally:
                 self.active.reset(token)
 
+    @contextmanager
+    def edit_many(self, *modules):
+        """一次事务里读写多个模块，发布、解除和文书交寄必须同时落库。"""
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            records = {}
+            for module in modules:
+                db.execute("INSERT OR IGNORE INTO modules VALUES (?,?)", (module, "[]"))
+                records[module] = self.read(db, module)
+            token = self.multi.set((db, records))
+            try:
+                yield
+                for module in modules:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records[module], ensure_ascii=False), module),
+                    )
+            finally:
+                self.multi.reset(token)
+
     @staticmethod
     def read(db, module):
         row = db.execute(
@@ -53,9 +80,13 @@ class Store:
         return json.loads(row[0]) if row else []
 
     def module_names(self):
-        return sorted(SEED_ROWS)
+        return sorted(name for name in SEED_ROWS if name not in AUXILIARY_MODULES)
 
     def rows(self, module):
+        multi = self.multi.get()
+        if multi:
+            db, records = multi
+            return records[module] if module in records else self.read(db, module)
         active = self.active.get()
         if active:
             db, current, records = active
@@ -72,6 +103,9 @@ class Store:
             for key, encoded in db.execute(
                 "SELECT name, records FROM modules ORDER BY name"
             ):
+                if key in AUXILIARY_MODULES:
+                    # 回执/送达台账供业务查询，不计入模块概览。
+                    continue
                 rows = json.loads(encoded)
                 modules.append(
                     dict(
